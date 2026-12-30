@@ -1,0 +1,97 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'رقم النسخة (اختياري، مثال: 1.1.0)'
+        required: false
+        default: ''
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare www/index.html
+        run: |
+          if [ ! -f "www/index.html" ]; then
+            HTML_FILE=$(ls -t www/*.html 2>/dev/null | head -n 1)
+            if [ -n "$HTML_FILE" ]; then
+              cp "$HTML_FILE" www/index.html
+            fi
+          fi
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Enable HTTP video streams & INTERNET permission
+        run: python3 scripts/patch-manifest.py
+
+      - name: Update version code & signing config
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          APP_VERSION_NAME: ${{ github.event.inputs.version_name || format('1.0.{0}', github.run_number) }}
+        run: python3 scripts/patch-version.py
+
+      - name: Build APK (Signed Release if secrets set, else Debug)
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-cinema.jks"
+            export KEYSTORE_PATH="$RUNNER_TEMP/my-cinema.jks"
+            ./gradlew assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/my-cinema-library.apk"
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/my-cinema-library.apk"
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-cinema-library-apk
+          path: ${{ runner.temp }}/my-cinema-library.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_TAG: v${{ github.event.inputs.version_name || format('1.0.{0}', github.run_number) }}
+        run: |
+          gh release create "$VERSION_TAG" "$RUNNER_TEMP/my-cinema-library.apk" \
+            --title "مكتبتي السينمائية $VERSION_TAG" \
+            --notes "تم بناء ملف APK تلقائياً. حمّل my-cinema-library.apk وثبّته على جهازك الأندرويد." \
+            || gh release upload "$VERSION_TAG" "$RUNNER_TEMP/my-cinema-library.apk" --clobber
