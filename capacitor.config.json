@@ -1,0 +1,13 @@
+{
+  "appId": "com.mycinema.library",
+  "appName": "مكتبتي السينمائية",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#05060a"
+  }
+}
